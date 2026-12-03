@@ -3,6 +3,7 @@ package com.rolix.shop;
 import net.milkbowl.vault.economy.Economy;
 import org.bukkit.*;
 import org.bukkit.command.*;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.event.*;
@@ -18,23 +19,45 @@ import java.util.*;
 
 public class RolixShop extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
 
-    private static final int[] SHOP_SLOTS = {3, 4, 5, 12, 13, 14, 15, 16, 21, 22, 23};
+    private static final int[] SECTION_SLOTS = {9, 10, 11, 12, 13, 14, 15, 16, 17};
+    private static final int[] ITEM_SLOTS = {3, 4, 5, 12, 13, 14, 15, 16, 21, 22, 23};
+    private static final int BACK_SLOT = 26;
     private static final int MAX_AMOUNT = 2304;
 
     private Economy econ;
     private File dataFile;
     private YamlConfiguration data;
-    private final Map<Integer, ItemStack> items = new LinkedHashMap<>();
-    private final Map<Integer, Double> prices = new HashMap<>();
 
-    private static class ShopHolder implements InventoryHolder {
+    private static class Entry {
+        final ItemStack item;
+        final double price;
+        Entry(ItemStack item, double price) { this.item = item; this.price = price; }
+    }
+
+    private static class Section {
+        final String name;
+        final ItemStack icon;
+        final Map<Integer, Entry> items = new LinkedHashMap<>();
+        Section(String name, ItemStack icon) { this.name = name; this.icon = icon; }
+    }
+
+    private final Map<String, Section> sections = new LinkedHashMap<>();
+
+    private static class MainHolder implements InventoryHolder {
+        public Inventory getInventory() { return null; }
+    }
+
+    private static class SectionHolder implements InventoryHolder {
+        final String key;
+        SectionHolder(String key) { this.key = key; }
         public Inventory getInventory() { return null; }
     }
 
     private static class PurchaseHolder implements InventoryHolder {
-        final int shopSlot;
+        final String key;
+        final int slot;
         int amount = 1;
-        PurchaseHolder(int shopSlot) { this.shopSlot = shopSlot; }
+        PurchaseHolder(String key, int slot) { this.key = key; this.slot = slot; }
         public Inventory getInventory() { return null; }
     }
 
@@ -42,7 +65,7 @@ public class RolixShop extends JavaPlugin implements Listener, CommandExecutor, 
     public void onEnable() {
         RegisteredServiceProvider<Economy> rsp = getServer().getServicesManager().getRegistration(Economy.class);
         if (rsp == null) {
-            getLogger().severe("Walang economy plugin (Vault). Dini-disable ang RolixSHOP.");
+            getLogger().severe("No economy plugin found (Vault). Disabling RolixSHOP.");
             getServer().getPluginManager().disablePlugin(this);
             return;
         }
@@ -54,38 +77,58 @@ public class RolixShop extends JavaPlugin implements Listener, CommandExecutor, 
         load();
 
         getServer().getPluginManager().registerEvents(this, this);
-        getCommand("rolixshop").setExecutor(this);
-        getCommand("rolixshop").setTabCompleter(this);
+        getCommand("shop").setExecutor(this);
+        getCommand("shop").setTabCompleter(this);
     }
 
+    // ---------- Data ----------
     private void load() {
-        items.clear();
-        prices.clear();
-        if (data.getConfigurationSection("items") == null) return;
-        for (String key : data.getConfigurationSection("items").getKeys(false)) {
-            int slot = Integer.parseInt(key);
-            ItemStack is = data.getItemStack("items." + key + ".item");
-            if (is == null) continue;
-            items.put(slot, is);
-            prices.put(slot, data.getDouble("items." + key + ".price"));
+        sections.clear();
+        ConfigurationSection root = data.getConfigurationSection("sections");
+        if (root == null) return;
+        for (String key : root.getKeys(false)) {
+            String name = data.getString("sections." + key + ".name", key);
+            ItemStack icon = data.getItemStack("sections." + key + ".icon");
+            if (icon == null) icon = new ItemStack(Material.CHEST);
+            Section s = new Section(name, icon);
+            ConfigurationSection its = data.getConfigurationSection("sections." + key + ".items");
+            if (its != null) {
+                for (String slotKey : its.getKeys(false)) {
+                    ItemStack is = data.getItemStack("sections." + key + ".items." + slotKey + ".item");
+                    if (is == null) continue;
+                    double price = data.getDouble("sections." + key + ".items." + slotKey + ".price");
+                    s.items.put(Integer.parseInt(slotKey), new Entry(is, price));
+                }
+            }
+            sections.put(key, s);
         }
     }
 
     private void save() {
-        data.set("items", null);
-        for (Map.Entry<Integer, ItemStack> e : items.entrySet()) {
-            data.set("items." + e.getKey() + ".item", e.getValue());
-            data.set("items." + e.getKey() + ".price", prices.get(e.getKey()));
+        data.set("sections", null);
+        for (Map.Entry<String, Section> se : sections.entrySet()) {
+            String base = "sections." + se.getKey();
+            data.set(base + ".name", se.getValue().name);
+            data.set(base + ".icon", se.getValue().icon);
+            for (Map.Entry<Integer, Entry> ie : se.getValue().items.entrySet()) {
+                data.set(base + ".items." + ie.getKey() + ".item", ie.getValue().item);
+                data.set(base + ".items." + ie.getKey() + ".price", ie.getValue().price);
+            }
         }
         try {
             data.save(dataFile);
         } catch (IOException ex) {
-            getLogger().severe("Hindi ma-save ang data.yml: " + ex.getMessage());
+            getLogger().severe("Could not save data.yml: " + ex.getMessage());
         }
     }
 
+    // ---------- Helpers ----------
     private String fmt(double d) {
         return String.format("%,.2f", d);
+    }
+
+    private String pretty(String name) {
+        return name.replace('_', ' ');
     }
 
     private ItemStack named(Material m, String name, String... lore) {
@@ -97,39 +140,71 @@ public class RolixShop extends JavaPlugin implements Listener, CommandExecutor, 
         return it;
     }
 
-    private void openShop(Player p) {
-        Inventory inv = Bukkit.createInventory(new ShopHolder(), 27, "SHOP");
-        for (Map.Entry<Integer, ItemStack> e : items.entrySet()) {
-            ItemStack display = e.getValue().clone();
+    // ---------- GUIs ----------
+    private void openMain(Player p) {
+        Inventory inv = Bukkit.createInventory(new MainHolder(), 27, "SHOP");
+        int i = 0;
+        for (Section s : sections.values()) {
+            if (i >= SECTION_SLOTS.length) break;
+            ItemStack icon = s.icon.clone();
+            icon.setAmount(1);
+            ItemMeta meta = icon.getItemMeta();
+            meta.setDisplayName(ChatColor.GOLD + pretty(s.name));
+            meta.setLore(Arrays.asList(
+                    ChatColor.GRAY + "" + s.items.size() + " item(s)",
+                    ChatColor.YELLOW + "Click to open"));
+            icon.setItemMeta(meta);
+            inv.setItem(SECTION_SLOTS[i], icon);
+            i++;
+        }
+        p.openInventory(inv);
+    }
+
+    private void openSection(Player p, String key) {
+        Section s = sections.get(key);
+        if (s == null) {
+            openMain(p);
+            return;
+        }
+        Inventory inv = Bukkit.createInventory(new SectionHolder(key), 27, "SHOP - " + pretty(s.name));
+        for (Map.Entry<Integer, Entry> e : s.items.entrySet()) {
+            ItemStack display = e.getValue().item.clone();
             ItemMeta meta = display.getItemMeta();
             List<String> lore = meta.hasLore() ? new ArrayList<>(meta.getLore()) : new ArrayList<>();
             lore.add("");
-            lore.add(ChatColor.GOLD + "Price: " + ChatColor.YELLOW + "$" + fmt(prices.get(e.getKey())));
+            lore.add(ChatColor.GOLD + "Price: " + ChatColor.YELLOW + "$" + fmt(e.getValue().price));
             lore.add(ChatColor.GRAY + "Click to purchase");
             meta.setLore(lore);
             display.setItemMeta(meta);
             inv.setItem(e.getKey(), display);
         }
+        inv.setItem(BACK_SLOT, named(Material.ARROW, ChatColor.RED + "Back"));
         p.openInventory(inv);
     }
 
-    private void openPurchase(Player p, int shopSlot, int amount) {
-        PurchaseHolder holder = new PurchaseHolder(shopSlot);
-        holder.amount = amount;
+    private void openPurchase(Player p, String key, int slot) {
+        PurchaseHolder holder = new PurchaseHolder(key, slot);
         Inventory inv = Bukkit.createInventory(holder, 27, "PURCHASE");
         renderPurchase(inv, holder);
         p.openInventory(inv);
     }
 
     private void renderPurchase(Inventory inv, PurchaseHolder h) {
-        double unit = prices.get(h.shopSlot);
+        Entry entry = sections.get(h.key).items.get(h.slot);
+        double unit = entry.price;
         double total = unit * h.amount;
 
-        inv.setItem(4, named(Material.BUNDLE, ChatColor.GOLD + "Total Price",
-                ChatColor.YELLOW + "$" + fmt(total),
-                ChatColor.GRAY + "Per item: $" + fmt(unit)));
+        // Bulk Buy (bundle)
+        ItemStack bundle = named(Material.BUNDLE, ChatColor.GOLD + "Bulk Buy",
+                ChatColor.YELLOW + "Total: $" + fmt(total),
+                ChatColor.GRAY + "Per item: $" + fmt(unit));
+        ItemMeta bm = bundle.getItemMeta();
+        bm.addItemFlags(ItemFlag.HIDE_ADDITIONAL_TOOLTIP);
+        bundle.setItemMeta(bm);
+        inv.setItem(4, bundle);
 
-        ItemStack sel = items.get(h.shopSlot).clone();
+        // Napiling item
+        ItemStack sel = entry.item.clone();
         sel.setAmount(Math.min(h.amount, sel.getMaxStackSize()));
         ItemMeta m = sel.getItemMeta();
         List<String> lore = m.hasLore() ? new ArrayList<>(m.getLore()) : new ArrayList<>();
@@ -149,18 +224,20 @@ public class RolixShop extends JavaPlugin implements Listener, CommandExecutor, 
         inv.setItem(16, named(Material.LIME_STAINED_GLASS_PANE, ChatColor.GREEN + "+64"));
 
         inv.setItem(18, named(Material.RED_STAINED_GLASS_PANE, ChatColor.RED + "Cancel",
-                ChatColor.GRAY + "Bumalik sa shop"));
+                ChatColor.GRAY + "Return to section"));
 
         inv.setItem(22, named(Material.LIME_DYE, ChatColor.GREEN + "Confirm Purchase",
-                ChatColor.GRAY + "Bilhin ang " + h.amount + "x",
+                ChatColor.GRAY + "Buy " + h.amount + "x",
                 ChatColor.GRAY + "Total: $" + fmt(total)));
     }
 
+    // ---------- Click handling ----------
     @EventHandler
     public void onClick(InventoryClickEvent e) {
         Inventory top = e.getView().getTopInventory();
         InventoryHolder holder = top.getHolder();
-        if (!(holder instanceof ShopHolder) && !(holder instanceof PurchaseHolder)) return;
+        if (!(holder instanceof MainHolder) && !(holder instanceof SectionHolder)
+                && !(holder instanceof PurchaseHolder)) return;
 
         e.setCancelled(true);
         if (!(e.getWhoClicked() instanceof Player)) return;
@@ -168,13 +245,29 @@ public class RolixShop extends JavaPlugin implements Listener, CommandExecutor, 
         Player p = (Player) e.getWhoClicked();
         int slot = e.getRawSlot();
 
-        if (holder instanceof ShopHolder) {
-            if (items.containsKey(slot)) openPurchase(p, slot, 1);
+        if (holder instanceof MainHolder) {
+            int idx = -1;
+            for (int i = 0; i < SECTION_SLOTS.length; i++) {
+                if (SECTION_SLOTS[i] == slot) { idx = i; break; }
+            }
+            if (idx == -1 || idx >= sections.size()) return;
+            String key = new ArrayList<>(sections.keySet()).get(idx);
+            openSection(p, key);
+            return;
+        }
+
+        if (holder instanceof SectionHolder) {
+            SectionHolder sh = (SectionHolder) holder;
+            Section s = sections.get(sh.key);
+            if (s == null) { p.closeInventory(); return; }
+            if (slot == BACK_SLOT) { openMain(p); return; }
+            if (s.items.containsKey(slot)) openPurchase(p, sh.key, slot);
             return;
         }
 
         PurchaseHolder h = (PurchaseHolder) holder;
-        if (!items.containsKey(h.shopSlot)) {
+        Section sec = sections.get(h.key);
+        if (sec == null || !sec.items.containsKey(h.slot)) {
             p.closeInventory();
             return;
         }
@@ -187,7 +280,7 @@ public class RolixShop extends JavaPlugin implements Listener, CommandExecutor, 
             case 15: h.amount += 10; break;
             case 16: h.amount += 64; break;
             case 18:
-                openShop(p);
+                openSection(p, h.key);
                 return;
             case 22:
                 buy(p, h);
@@ -202,18 +295,26 @@ public class RolixShop extends JavaPlugin implements Listener, CommandExecutor, 
     @EventHandler
     public void onDrag(InventoryDragEvent e) {
         InventoryHolder holder = e.getView().getTopInventory().getHolder();
-        if (holder instanceof ShopHolder || holder instanceof PurchaseHolder) e.setCancelled(true);
+        if (holder instanceof MainHolder || holder instanceof SectionHolder || holder instanceof PurchaseHolder) {
+            e.setCancelled(true);
+        }
     }
 
     private void buy(Player p, PurchaseHolder h) {
-        double total = prices.get(h.shopSlot) * h.amount;
+        Section sec = sections.get(h.key);
+        Entry entry = sec == null ? null : sec.items.get(h.slot);
+        if (entry == null) {
+            p.closeInventory();
+            return;
+        }
+        double total = entry.price * h.amount;
         if (!econ.has(p, total)) {
-            p.sendMessage(ChatColor.RED + "Kulang ang pera mo! Kailangan: $" + fmt(total));
+            p.sendMessage(ChatColor.RED + "You do not have enough money! Required: $" + fmt(total));
             return;
         }
         econ.withdrawPlayer(p, total);
 
-        ItemStack base = items.get(h.shopSlot).clone();
+        ItemStack base = entry.item.clone();
         int remaining = h.amount;
         int max = base.getMaxStackSize();
         while (remaining > 0) {
@@ -223,125 +324,170 @@ public class RolixShop extends JavaPlugin implements Listener, CommandExecutor, 
             Map<Integer, ItemStack> left = p.getInventory().addItem(give);
             for (ItemStack l : left.values()) p.getWorld().dropItemNaturally(p.getLocation(), l);
         }
-        p.sendMessage(ChatColor.GREEN + "Nabili mo ang " + h.amount + "x item sa halagang $" + fmt(total) + "!");
+        p.sendMessage(ChatColor.GREEN + "You bought " + h.amount + "x for $" + fmt(total) + "!");
         p.playSound(p.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 1f, 1f);
     }
 
+    // ---------- Commands ----------
     @Override
     public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
         if (!(sender instanceof Player)) {
-            sender.sendMessage("Pang-player lang ang command na ito.");
+            sender.sendMessage("This command can only be used by players.");
             return true;
         }
         Player p = (Player) sender;
 
         if (args.length == 0 || args[0].equalsIgnoreCase("open")) {
             if (!p.hasPermission("rolixshop.use")) {
-                p.sendMessage(ChatColor.RED + "Wala kang permission.");
+                p.sendMessage(ChatColor.RED + "You do not have permission.");
                 return true;
             }
-            openShop(p);
+            openMain(p);
             return true;
         }
 
         if (!p.hasPermission("rolixshop.admin")) {
-            p.sendMessage(ChatColor.RED + "Wala kang permission.");
+            p.sendMessage(ChatColor.RED + "You do not have permission.");
             return true;
         }
 
         String sub = args[0].toLowerCase();
 
-        if (sub.equals("addhanditem")) {
+        if (sub.equals("addsection")) {
             if (args.length < 2) {
-                p.sendMessage(ChatColor.RED + "Gamit: /rolixshop addhanditem <price>");
+                p.sendMessage(ChatColor.RED + "Usage: /shop addsection <name> (hold the item to use as the icon)");
                 return true;
             }
-            double price;
-            try {
-                price = Double.parseDouble(args[1]);
-            } catch (NumberFormatException ex) {
-                p.sendMessage(ChatColor.RED + "Maling price!");
+            String name = args[1];
+            if (!name.matches("[A-Za-z0-9_\\-]+")) {
+                p.sendMessage(ChatColor.RED + "Only letters, numbers, _ and - are allowed in the name (no spaces).");
                 return true;
             }
-            if (price < 0 || Double.isNaN(price) || Double.isInfinite(price)) {
-                p.sendMessage(ChatColor.RED + "Maling price!");
+            if (sections.containsKey(name.toLowerCase())) {
+                p.sendMessage(ChatColor.RED + "A section with that name already exists.");
+                return true;
+            }
+            if (sections.size() >= SECTION_SLOTS.length) {
+                p.sendMessage(ChatColor.RED + "Sections are full (max " + SECTION_SLOTS.length + ").");
                 return true;
             }
             ItemStack hand = p.getInventory().getItemInMainHand();
             if (hand == null || hand.getType() == Material.AIR) {
-                p.sendMessage(ChatColor.RED + "Walang hawak mong item!");
+                p.sendMessage(ChatColor.RED + "Hold the item you want to use as the section icon!");
+                return true;
+            }
+            ItemStack icon = hand.clone();
+            icon.setAmount(1);
+            sections.put(name.toLowerCase(), new Section(name, icon));
+            save();
+            p.sendMessage(ChatColor.GREEN + "Section " + name + " created.");
+            return true;
+        }
+
+        if (sub.equals("removesection")) {
+            if (args.length < 2) {
+                p.sendMessage(ChatColor.RED + "Usage: /shop removesection <name>");
+                return true;
+            }
+            if (sections.remove(args[1].toLowerCase()) == null) {
+                p.sendMessage(ChatColor.RED + "That section does not exist.");
+                return true;
+            }
+            save();
+            p.sendMessage(ChatColor.GREEN + "Section " + args[1] + " removed.");
+            return true;
+        }
+
+        if (sub.equals("addhanditem")) {
+            if (args.length < 3) {
+                p.sendMessage(ChatColor.RED + "Usage: /shop addhanditem <section> <price>");
+                return true;
+            }
+            Section s = sections.get(args[1].toLowerCase());
+            if (s == null) {
+                p.sendMessage(ChatColor.RED + "That section does not exist. Create it first: /shop addsection <name>");
+                return true;
+            }
+            double price;
+            try {
+                price = Double.parseDouble(args[2]);
+            } catch (NumberFormatException ex) {
+                p.sendMessage(ChatColor.RED + "Invalid price!");
+                return true;
+            }
+            if (price < 0 || Double.isNaN(price) || Double.isInfinite(price)) {
+                p.sendMessage(ChatColor.RED + "Invalid price!");
+                return true;
+            }
+            ItemStack hand = p.getInventory().getItemInMainHand();
+            if (hand == null || hand.getType() == Material.AIR) {
+                p.sendMessage(ChatColor.RED + "You are not holding an item!");
                 return true;
             }
             int free = -1;
-            for (int s : SHOP_SLOTS) {
-                if (!items.containsKey(s)) { free = s; break; }
+            for (int slot : ITEM_SLOTS) {
+                if (!s.items.containsKey(slot)) { free = slot; break; }
             }
             if (free == -1) {
-                p.sendMessage(ChatColor.RED + "Puno na ang shop! Gamitin ang /rolixshop removeitem <slot>.");
+                p.sendMessage(ChatColor.RED + "This section is full! Use /shop removeitem <section> <slot>.");
                 return true;
             }
             ItemStack toAdd = hand.clone();
             toAdd.setAmount(1);
-            items.put(free, toAdd);
-            prices.put(free, price);
+            s.items.put(free, new Entry(toAdd, price));
             save();
-            p.sendMessage(ChatColor.GREEN + "Nadagdag sa RolixSHOP (slot " + free + ") sa halagang $" + fmt(price));
+            p.sendMessage(ChatColor.GREEN + "Added to " + pretty(s.name) + " (slot " + free + ") for $" + fmt(price));
             return true;
         }
 
         if (sub.equals("removeitem")) {
-            if (args.length < 2) {
-                p.sendMessage(ChatColor.RED + "Gamit: /rolixshop removeitem <slot>");
+            if (args.length < 3) {
+                p.sendMessage(ChatColor.RED + "Usage: /shop removeitem <section> <slot>");
+                return true;
+            }
+            Section s = sections.get(args[1].toLowerCase());
+            if (s == null) {
+                p.sendMessage(ChatColor.RED + "That section does not exist.");
                 return true;
             }
             int slot;
             try {
-                slot = Integer.parseInt(args[1]);
+                slot = Integer.parseInt(args[2]);
             } catch (NumberFormatException ex) {
-                p.sendMessage(ChatColor.RED + "Maling slot!");
+                p.sendMessage(ChatColor.RED + "Invalid slot!");
                 return true;
             }
-            if (items.remove(slot) == null) {
-                p.sendMessage(ChatColor.RED + "Walang item sa slot na iyon.");
+            if (s.items.remove(slot) == null) {
+                p.sendMessage(ChatColor.RED + "There is no item in that slot.");
                 return true;
             }
-            prices.remove(slot);
             save();
-            p.sendMessage(ChatColor.GREEN + "Natanggal ang item sa slot " + slot + ".");
+            p.sendMessage(ChatColor.GREEN + "Item removed from slot " + slot + ".");
             return true;
         }
 
-        if (sub.equals("demo")) {
-            Material[] mats = {
-                    Material.NETHER_STAR, Material.OBSIDIAN, Material.LECTERN,
-                    Material.END_STONE, Material.NETHER_WART_BLOCK, Material.TOTEM_OF_UNDYING,
-                    Material.SUGAR_CANE, Material.OAK_LOG,
-                    Material.PURPUR_BLOCK, Material.REDSTONE, Material.GRINDSTONE
-            };
-            items.clear();
-            prices.clear();
-            for (int i = 0; i < SHOP_SLOTS.length; i++) {
-                items.put(SHOP_SLOTS[i], new ItemStack(mats[i]));
-                prices.put(SHOP_SLOTS[i], 100.0);
-            }
-            save();
-            p.sendMessage(ChatColor.GREEN + "Na-load ang demo items (lahat $100).");
-            return true;
-        }
-
-        p.sendMessage(ChatColor.RED + "Gamit: /rolixshop [open|addhanditem <price>|removeitem <slot>|demo]");
+        p.sendMessage(ChatColor.RED + "Usage: /shop [addsection <name> | removesection <name> | addhanditem <section> <price> | removeitem <section> <slot>]");
         return true;
     }
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command cmd, String alias, String[] args) {
         List<String> out = new ArrayList<>();
+        if (!sender.hasPermission("rolixshop.admin")) return out;
         if (args.length == 1) {
-            for (String s : new String[]{"open", "addhanditem", "removeitem", "demo"}) {
+            for (String s : new String[]{"open", "addsection", "removesection", "addhanditem", "removeitem"}) {
                 if (s.startsWith(args[0].toLowerCase())) out.add(s);
             }
-        } else if (args.length == 2 && args[0].equalsIgnoreCase("removeitem")) {
-            for (int s : items.keySet()) out.add(String.valueOf(s));
+        } else if (args.length == 2) {
+            String a = args[0].toLowerCase();
+            if (a.equals("removesection") || a.equals("addhanditem") || a.equals("removeitem")) {
+                for (Section s : sections.values()) {
+                    if (s.name.toLowerCase().startsWith(args[1].toLowerCase())) out.add(s.name);
+                }
+            }
+        } else if (args.length == 3 && args[0].equalsIgnoreCase("removeitem")) {
+            Section s = sections.get(args[1].toLowerCase());
+            if (s != null) for (int slot : s.items.keySet()) out.add(String.valueOf(slot));
         }
         return out;
     }
