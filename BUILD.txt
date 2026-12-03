@@ -5,10 +5,16 @@ How to build the jar (requires JDK 21 and Maven, with internet):
 The jar will be at: target/RolixSHOP.jar
 Put it in your server's plugins/ folder (Paper 1.21+, with Vault and an economy plugin such as EssentialsX).
 
-Commands:
-  /shop                                   Open the shop
-  /shop addsection <name>                 Create a section (hold an item to use as its icon)
-  /shop addhanditem <section> <price>     Add the item in your hand to a section
-  /shop removeitem <section> <slot>       Remove an item from a section
-  /shop removesection <name>              Remove a section
-Permissions: rolixshop.use (default: everyone), rolixshop.admin (default: op)
+First start: the shop is filled automatically with default sections and items
+(Blocks, End, Nether, Gear, Farm, Minerals, Food, Colored Blocks, Enchants, Redstone).
+Default prices are placeholders - change them with /shop setprice.
+
+Commands (admin = rolixshop.admin, default: op):
+  /shop                                      Open the shop (everyone)
+  /shop addsection <name> [slot]             Create a section (hold an item to use as its icon)
+  /shop removesection <name>                 Remove a section
+  /shop addhanditem <section> <price>        Add the item in your hand to a section
+  /shop removeitem <section> <material>      Remove an item from a section
+  /shop setprice <section> <price> [material]  Set the price of a whole section or one material
+  /shop setup confirm                        Delete everything and rebuild the default shop
+  /shop reload                               Reload data.yml
