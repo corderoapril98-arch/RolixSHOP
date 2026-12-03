@@ -1,0 +1,14 @@
+name: RolixSHOP
+version: 1.0
+main: com.rolix.shop.RolixShop
+api-version: "1.21"
+depend: [Vault]
+commands:
+  rolixshop:
+    description: RolixSHOP main command
+    aliases: [rshop]
+permissions:
+  rolixshop.admin:
+    default: op
+  rolixshop.use:
+    default: true
