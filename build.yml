@@ -1,5 +1,7 @@
 name: Build
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -8,9 +10,11 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
-      - run: mvn clean package
+          java-version: '17'
+          cache: maven
+      - name: Build with Maven
+        run: mvn -B clean package
       - uses: actions/upload-artifact@v4
         with:
-          name: RolixSHOP
-          path: target/RolixSHOP.jar
+          name: RolixGUARD
+          path: target/RolixGUARD.jar
